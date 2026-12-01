@@ -1,0 +1,34 @@
+name: Build Versio Firmware
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout your code
+        uses: actions/checkout@v4
+
+      - name: Install ARM GCC Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi build-essential
+
+      - name: Clone & Build libDaisy and DaisySP
+        run: |
+          git clone --depth 1 https://github.com
+          git clone --depth 1 https://github.com
+          make -C libDaisy -j4
+          make -C DaisySP -j4
+
+      - name: Compile Versio Firmware
+        run: make -j4
+
+      - name: Upload .bin file
+        uses: actions/upload-artifact@v4
+        with:
+          name: VersioSlinkFilter
+          path: build/*.bin
