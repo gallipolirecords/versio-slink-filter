@@ -84,8 +84,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
     float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5);
     float depthKnob  = hw.GetKnobValue(DaisyVersio::KNOB_6);
 
-    int swWaveMode = hw.sw.Read();
-    int swSpread   = hw.sw.Read();
+    int swWaveMode = (hw.sw + 0)->Read();
+    int swSpread   = (hw.sw + 1)->Read();
 
     static float lastSpeedKnob = -1.0f;
     if (fabsf(speedKnob - lastSpeedKnob) > 0.03f) {
@@ -144,9 +144,14 @@ void AudioCallback(AudioHandle::InputBuffer in,
     }
     hw.UpdateLeds();
 
+    const float* inBufL = *(in + 0);
+    const float* inBufR = *(in + 1);
+    float* outBufL = *(out + 0);
+    float* outBufR = *(out + 1);
+
     for (size_t i = 0; i < size; i++) {
-        float inL = in[0][i];
-        float inR = in[1][i];
+        float inL = inBufL[i];
+        float inR = inBufR[i];
         float wetL = 0.0f;
         float wetR = 0.0f;
 
@@ -158,8 +163,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
         wetL *= 1.8f;
         wetR *= 1.8f;
 
-        out[0][i] = inL * (1.0f - dryWet) + wetL * dryWet;
-        out[1][i] = inR * (1.0f - dryWet) + wetR * dryWet;
+        outBufL[i] = inL * (1.0f - dryWet) + wetL * dryWet;
+        outBufR[i] = inR * (1.0f - dryWet) + wetR * dryWet;
     }
 }
 
