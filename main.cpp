@@ -10,7 +10,6 @@ DaisyVersio hw;
 constexpr int NUM_BANDS = 16;
 constexpr float TWO_PI_F = 6.28318530718f;
 
-// Lightweight Biquad Bandpass Filter (fast enough for 32 total filters in stereo)
 struct BiquadBPF {
     float b0 = 0.f, b1 = 0.f, b2 = 0.f, a1 = 0.f, a2 = 0.f;
     float z1 = 0.f, z2 = 0.f;
@@ -41,15 +40,12 @@ struct BiquadBPF {
 
 BiquadBPF filtersL[NUM_BANDS];
 BiquadBPF filtersR[NUM_BANDS];
-float bandFreqs[NUM_BANDS];
 float smoothGainL[NUM_BANDS];
 float smoothGainR[NUM_BANDS];
 
-// Wave / Ripple Animation State
 float wavePhase = 0.0f;
 float sampleRate = 48000.0f;
 
-// Tap Tempo State
 uint32_t lastTapTime = 0;
 float tapFreq = 0.0f;
 bool useTapTempo = false;
@@ -58,7 +54,6 @@ void UpdateFilterBank(float baseFreq, float spreadOctaves, float q) {
     for (int i = 0; i < NUM_BANDS; i++) {
         float norm = (float)i / (float)(NUM_BANDS - 1);
         float freq = baseFreq * powf(2.0f, norm * spreadOctaves);
-        bandFreqs[i] = freq;
         filtersL[i].SetParams(freq, q, sampleRate);
         filtersR[i].SetParams(freq, q, sampleRate);
     }
@@ -90,11 +85,10 @@ void AudioCallback(AudioHandle::InputBuffer in,
     float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5); // L/R Wave Phase Offset
     float depthKnob  = hw.GetKnobValue(DaisyVersio::KNOB_6); // Modulation Depth
 
-    // Switches
-    int swWaveMode = hw.sw[0].Read(); // 0 = Sine Ripple, 1 = Multi-Ripple, 2 = Freeze/Scan
+    // Switches (sw[0] = Top Switch, sw[1] = Bottom Switch)
+    int swWaveMode = hw.sw[0].Read(); // 0 = Sine Ripple, 1 = Dual-Wave, 2 = Freeze/Scan
     int swSpread   = hw.sw[1].Read(); // 0 = 4 Octaves, 1 = 5.5 Octaves, 2 = 7 Octaves
 
-    // Override tap tempo if speed knob moves significantly
     static float lastSpeedKnob = -1.0f;
     if (fabsf(speedKnob - lastSpeedKnob) > 0.03f) {
         useTapTempo = false;
@@ -106,54 +100,46 @@ void AudioCallback(AudioHandle::InputBuffer in,
     float q        = 2.0f + resKnob * 22.0f;              // Q from 2 to 24
     float octaves  = (swSpread == 0) ? 4.0f : ((swSpread == 1) ? 5.5f : 7.0f);
 
-    // Update filter coefficients at audio block rate
     UpdateFilterBank(baseFreq, octaves, q);
 
-    // Advance wave phase
     float dt = (float)size / sampleRate;
     if (swWaveMode != 2) {
         wavePhase += TWO_PI_F * waveRate * dt;
         if (wavePhase >= TWO_PI_F) wavePhase -= TWO_PI_F;
     }
 
-    float rippleDensity = 1.0f + rippleKnob * 6.0f; // Number of wave peaks across bands
-    float stereoOffset  = stereoKnob * 3.14159265f; // Up to 180 deg phase shift L/R
+    float rippleDensity = 1.0f + rippleKnob * 6.0f;
+    float stereoOffset  = stereoKnob * 3.14159265f;
 
-    // Calculate target band gains from wave engine
     for (int i = 0; i < NUM_BANDS; i++) {
         float pos = (float)i / (float)(NUM_BANDS - 1);
         float phaseL, phaseR;
 
         if (swWaveMode == 2) {
-            // Manual spectral scan using Speed knob when frozen
             float scanPos = speedKnob;
             phaseL = (pos - scanPos) * rippleDensity * TWO_PI_F;
             phaseR = phaseL + stereoOffset;
         } else if (swWaveMode == 1) {
-            // Interference / Dual-wave mode
             phaseL = pos * rippleDensity * TWO_PI_F - wavePhase;
             phaseR = pos * rippleDensity * TWO_PI_F + wavePhase + stereoOffset;
         } else {
-            // Classic traveling Slink ripple
             phaseL = pos * rippleDensity * TWO_PI_F - wavePhase;
             phaseR = phaseL + stereoOffset;
         }
 
-        // Convert sine wave (-1..1) into smooth unipolar spectral peaks (0..1)
         float waveL = 0.5f * (1.0f + sinf(phaseL));
         float waveR = 0.5f * (1.0f + sinf(phaseR));
-        waveL = powf(waveL, 2.5f); // Sharpen spectral valleys
+        waveL = powf(waveL, 2.5f);
         waveR = powf(waveR, 2.5f);
 
         float targetL = (1.0f - depthKnob) + depthKnob * waveL;
         float targetR = (1.0f - depthKnob) + depthKnob * waveR;
 
-        // Smooth gains to prevent zipper noise
         smoothGainL[i] += 0.15f * (targetL - smoothGainL[i]);
         smoothGainR[i] += 0.15f * (targetR - smoothGainR[i]);
     }
 
-    // Update Versio LEDs to visualize wave movement
+    // Update Versio LEDs
     for (int led = 0; led < 4; led++) {
         int bandIdx = led * 4;
         float brightness = smoothGainL[bandIdx];
@@ -161,7 +147,7 @@ void AudioCallback(AudioHandle::InputBuffer in,
     }
     hw.UpdateLeds();
 
-    // Process Audio Samples
+    // Process Stereo Audio Samples
     for (size_t i = 0; i < size; i++) {
         float inL = in[0][i];
         float inR = in[1][i];
@@ -173,7 +159,6 @@ void AudioCallback(AudioHandle::InputBuffer in,
             wetR += filtersR[b].Process(inR) * smoothGainR[b];
         }
 
-        // Makeup gain compensation for parallel bandpass bank
         wetL *= 1.8f;
         wetR *= 1.8f;
 
