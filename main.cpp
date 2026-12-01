@@ -46,9 +46,49 @@ float smoothGainR[NUM_BANDS];
 float wavePhase = 0.0f;
 float sampleRate = 48000.0f;
 
+// Tap Tempo & Clock Divider/Multiplier State
 uint32_t lastTapTime = 0;
 float tapFreq = 0.0f;
 bool useTapTempo = false;
+bool prevGate = false;
+int lastDivStep = -1;
+uint32_t stepFlashTimer = 0;
+
+// 10 Division steps (CCW) + 1x Unison at 3 o'clock (index 10) + 4 Multiplication steps (CW)
+constexpr int NUM_DIV_STEPS = 15;
+const float clockRatios[NUM_DIV_STEPS] = {
+    1.0f / 16.0f, // 0: Full CCW (4 bars)
+    1.0f / 12.0f, // 1: /12
+    1.0f / 8.0f,  // 2: /8 (2 bars)
+    1.0f / 6.0f,  // 3: /6
+    1.0f / 5.0f,  // 4: /5
+    1.0f / 4.0f,  // 5: /4 (1 bar)
+    1.0f / 3.0f,  // 6: /3
+    1.0f / 2.0f,  // 7: /2 (half speed)
+    1.0f / 1.5f,  // 8: /1.5
+    1.0f / 1.25f, // 9: /1.25
+    1.0f,         // 10: 1x Unison (~3 o'clock)
+    1.25f,        // 11: x1.25
+    1.5f,         // 12: x1.5
+    1.75f,        // 13: x1.75
+    2.0f          // 14: Full CW (2x speed)
+};
+
+int GetClockStepIndex(float knobVal) {
+    if (knobVal <= 0.75f) {
+        float norm = knobVal / 0.75f;
+        int idx = (int)(norm * 10.49f);
+        if (idx < 0) idx = 0;
+        if (idx > 10) idx = 10;
+        return idx;
+    } else {
+        float norm = (knobVal - 0.75f) / 0.25f;
+        int idx = 10 + (int)(norm * 4.49f);
+        if (idx < 10) idx = 10;
+        if (idx > 14) idx = 14;
+        return idx;
+    }
+}
 
 void UpdateFilterBank(float baseFreq, float spreadOctaves, float q) {
     for (int i = 0; i < NUM_BANDS; i++) {
@@ -65,9 +105,14 @@ void AudioCallback(AudioHandle::InputBuffer in,
     hw.ProcessAllControls();
     hw.tap.Debounce();
 
-    bool trig = hw.tap.RisingEdge() || hw.Gate();
+    uint32_t now = System::GetNow();
+
+    // Detect clean rising edge on SMOOSH button or FLOW trigger jack
+    bool currentGate = hw.Gate();
+    bool trig = hw.tap.RisingEdge() || (currentGate && !prevGate);
+    prevGate = currentGate;
+
     if (trig) {
-        uint32_t now = System::GetNow();
         uint32_t diff = now - lastTapTime;
         if (diff > 100 && diff < 4000) {
             tapFreq = 1000.0f / (float)diff;
@@ -76,32 +121,42 @@ void AudioCallback(AudioHandle::InputBuffer in,
         lastTapTime = now;
     }
 
-    float dryWet     = hw.GetKnobValue(DaisyVersio::KNOB_0);
-    float speedKnob  = hw.GetKnobValue(DaisyVersio::KNOB_1);
-    float baseKnob   = hw.GetKnobValue(DaisyVersio::KNOB_2);
-    float resKnob    = hw.GetKnobValue(DaisyVersio::KNOB_3);
-    float rippleKnob = hw.GetKnobValue(DaisyVersio::KNOB_4);
-    float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5);
-    float depthKnob  = hw.GetKnobValue(DaisyVersio::KNOB_6);
+    // Ruina Versio Physical Knob Mapping
+    float dryWet     = hw.GetKnobValue(DaisyVersio::KNOB_0); // BLEND: Dry/Wet
+    float baseKnob   = hw.GetKnobValue(DaisyVersio::KNOB_1); // CENTER: Tone/Base Freq
+    float speedKnob  = hw.GetKnobValue(DaisyVersio::KNOB_2); // DOOM: Wave Speed / Clock Div-Mult
+    float resKnob    = hw.GetKnobValue(DaisyVersio::KNOB_3); // DRIVE: Resonance
+    float rippleKnob = hw.GetKnobValue(DaisyVersio::KNOB_4); // MULT: Ripple Density
+    float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5); // PHASE: Stereo Phase
+    float depthKnob  = hw.GetKnobValue(DaisyVersio::KNOB_6); // FOLD: Mod Depth
 
     int swWaveMode = (hw.sw + 0)->Read();
     int swSpread   = (hw.sw + 1)->Read();
 
-    static float lastSpeedKnob = -1.0f;
-    if (fabsf(speedKnob - lastSpeedKnob) > 0.03f) {
-        useTapTempo = false;
-        lastSpeedKnob = speedKnob;
+    float waveRate = 0.0f;
+    if (useTapTempo) {
+        int stepIdx = GetClockStepIndex(speedKnob);
+        if (stepIdx != lastDivStep) {
+            lastDivStep = stepIdx;
+            stepFlashTimer = now + 120;
+        }
+        waveRate = tapFreq * clockRatios[stepIdx];
+    } else {
+        waveRate = 0.05f + speedKnob * speedKnob * 8.0f;
     }
 
-    float waveRate = useTapTempo ? tapFreq : (0.05f + speedKnob * speedKnob * 8.0f);
     float baseFreq = 55.0f * powf(2.0f, baseKnob * 3.0f);
-    float q        = 2.0f + resKnob * 22.0f;
-    float octaves  = (swSpread == 0) ? 4.0f : ((swSpread == 1) ? 5.5f : 7.0f);
+    // Exponential Resonance curve from Q=1.5 (warm/wide) up to Q=45 (ringing harmonics)
+    float q        = 1.5f * powf(30.0f, resKnob);
+
+    float octaves = 5.5f;
+    if (swSpread == Switch3::POS_UP) octaves = 4.0f;
+    else if (swSpread == Switch3::POS_DOWN) octaves = 7.0f;
 
     UpdateFilterBank(baseFreq, octaves, q);
 
     float dt = (float)size / sampleRate;
-    if (swWaveMode != 2) {
+    if (swWaveMode != Switch3::POS_DOWN) {
         wavePhase += TWO_PI_F * waveRate * dt;
         if (wavePhase >= TWO_PI_F) wavePhase -= TWO_PI_F;
     }
@@ -113,11 +168,11 @@ void AudioCallback(AudioHandle::InputBuffer in,
         float pos = (float)i / (float)(NUM_BANDS - 1);
         float phaseL, phaseR;
 
-        if (swWaveMode == 2) {
+        if (swWaveMode == Switch3::POS_DOWN) {
             float scanPos = speedKnob;
             phaseL = (pos - scanPos) * rippleDensity * TWO_PI_F;
             phaseR = phaseL + stereoOffset;
-        } else if (swWaveMode == 1) {
+        } else if (swWaveMode == Switch3::POS_CENTER) {
             phaseL = pos * rippleDensity * TWO_PI_F - wavePhase;
             phaseR = pos * rippleDensity * TWO_PI_F + wavePhase + stereoOffset;
         } else {
@@ -137,12 +192,21 @@ void AudioCallback(AudioHandle::InputBuffer in,
         smoothGainR[i] += 0.15f * (targetR - smoothGainR[i]);
     }
 
+    // Update 4 RGB LEDs (brief gold flash when stepping through clock ratios)
+    bool flashingStep = (now < stepFlashTimer);
     for (int led = 0; led < 4; led++) {
-        int bandIdx = led * 4;
-        float brightness = smoothGainL[bandIdx];
-        hw.leds[led].Set(brightness * 0.2f, brightness * 0.8f, brightness);
+        if (flashingStep) {
+            hw.leds[led].Set(0.9f, 0.5f, 0.0f);
+        } else {
+            int bandIdx = led * 4;
+            float brightness = smoothGainL[bandIdx];
+            hw.leds[led].Set(brightness * 0.2f, brightness * 0.8f, brightness);
+        }
     }
     hw.UpdateLeds();
+
+    // Dynamic makeup gain so high Q resonance rings clearly without losing volume
+    float makeupGain = 0.85f * sqrtf(q * 0.5f);
 
     const float* inBufL = *(in + 0);
     const float* inBufR = *(in + 1);
@@ -160,8 +224,9 @@ void AudioCallback(AudioHandle::InputBuffer in,
             wetR += filtersR[b].Process(inR) * smoothGainR[b];
         }
 
-        wetL *= 1.8f;
-        wetR *= 1.8f;
+        // Apply resonance-compensated gain and gentle soft-clipping
+        wetL = tanhf(wetL * makeupGain);
+        wetR = tanhf(wetR * makeupGain);
 
         outBufL[i] = inL * (1.0f - dryWet) + wetL * dryWet;
         outBufR[i] = inR * (1.0f - dryWet) + wetR * dryWet;
