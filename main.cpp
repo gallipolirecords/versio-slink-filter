@@ -14,10 +14,10 @@ struct BiquadBPF {
     float b0 = 0.f, b1 = 0.f, b2 = 0.f, a1 = 0.f, a2 = 0.f;
     float z1 = 0.f, z2 = 0.f;
 
-    void SetParams(float freq, float q, float sampleRate) {
-        freq = fclamp(freq, 30.f, sampleRate * 0.45f);
+    void SetParams(float freq, float q, float sr) {
+        freq = fclamp(freq, 30.f, sr * 0.45f);
         q = fmax(q, 0.5f);
-        float w0 = TWO_PI_F * freq / sampleRate;
+        float w0 = TWO_PI_F * freq / sr;
         float cosw0 = cosf(w0);
         float sinw0 = sinf(w0);
         float alpha = sinw0 / (2.0f * q);
@@ -30,10 +30,10 @@ struct BiquadBPF {
         a2 = (1.0f - alpha) / a0;
     }
 
-    inline float Process(float in) {
-        float out = b0 * in + z1;
-        z1 = b1 * in - a1 * out + z2;
-        z2 = b2 * in - a2 * out;
+    inline float Process(float x) {
+        float out = b0 * x + z1;
+        z1 = b1 * x - a1 * out + z2;
+        z2 = b2 * x - a2 * out;
         return out;
     }
 };
@@ -63,8 +63,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
                    AudioHandle::OutputBuffer out,
                    size_t size) {
     hw.ProcessAllControls();
+    hw.tap.Debounce();
 
-    // Handle Tap Button & Trigger Input
     bool trig = hw.tap.RisingEdge() || hw.Gate();
     if (trig) {
         uint32_t now = System::GetNow();
@@ -76,18 +76,16 @@ void AudioCallback(AudioHandle::InputBuffer in,
         lastTapTime = now;
     }
 
-    // Knob Mappings (Versio standard 7 knobs + CV)
-    float dryWet     = hw.GetKnobValue(DaisyVersio::KNOB_0); // Blend
-    float speedKnob  = hw.GetKnobValue(DaisyVersio::KNOB_1); // Wave Speed
-    float baseKnob   = hw.GetKnobValue(DaisyVersio::KNOB_2); // Base Frequency
-    float resKnob    = hw.GetKnobValue(DaisyVersio::KNOB_3); // Resonance (Q)
-    float rippleKnob = hw.GetKnobValue(DaisyVersio::KNOB_4); // Ripple Wavelength
-    float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5); // L/R Wave Phase Offset
-    float depthKnob  = hw.GetKnobValue(DaisyVersio::KNOB_6); // Modulation Depth
+    float dryWet     = hw.GetKnobValue(DaisyVersio::KNOB_0);
+    float speedKnob  = hw.GetKnobValue(DaisyVersio::KNOB_1);
+    float baseKnob   = hw.GetKnobValue(DaisyVersio::KNOB_2);
+    float resKnob    = hw.GetKnobValue(DaisyVersio::KNOB_3);
+    float rippleKnob = hw.GetKnobValue(DaisyVersio::KNOB_4);
+    float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5);
+    float depthKnob  = hw.GetKnobValue(DaisyVersio::KNOB_6);
 
-    // Switches (sw[0] = Top Switch, sw[1] = Bottom Switch)
-    int swWaveMode = hw.sw[0].Read(); // 0 = Sine Ripple, 1 = Dual-Wave, 2 = Freeze/Scan
-    int swSpread   = hw.sw[1].Read(); // 0 = 4 Octaves, 1 = 5.5 Octaves, 2 = 7 Octaves
+    int swWaveMode = hw.sw[0].Read();
+    int swSpread   = hw.sw[1].Read();
 
     static float lastSpeedKnob = -1.0f;
     if (fabsf(speedKnob - lastSpeedKnob) > 0.03f) {
@@ -96,8 +94,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
     }
 
     float waveRate = useTapTempo ? tapFreq : (0.05f + speedKnob * speedKnob * 8.0f);
-    float baseFreq = 55.0f * powf(2.0f, baseKnob * 3.0f); // 55 Hz to 440 Hz
-    float q        = 2.0f + resKnob * 22.0f;              // Q from 2 to 24
+    float baseFreq = 55.0f * powf(2.0f, baseKnob * 3.0f);
+    float q        = 2.0f + resKnob * 22.0f;
     float octaves  = (swSpread == 0) ? 4.0f : ((swSpread == 1) ? 5.5f : 7.0f);
 
     UpdateFilterBank(baseFreq, octaves, q);
@@ -139,15 +137,13 @@ void AudioCallback(AudioHandle::InputBuffer in,
         smoothGainR[i] += 0.15f * (targetR - smoothGainR[i]);
     }
 
-    // Update Versio LEDs
     for (int led = 0; led < 4; led++) {
         int bandIdx = led * 4;
         float brightness = smoothGainL[bandIdx];
-        hw.SetLed(led, brightness * 0.2f, brightness * 0.8f, brightness);
+        hw.leds[led].Set(brightness * 0.2f, brightness * 0.8f, brightness);
     }
     hw.UpdateLeds();
 
-    // Process Stereo Audio Samples
     for (size_t i = 0; i < size; i++) {
         float inL = in[0][i];
         float inR = in[1][i];
