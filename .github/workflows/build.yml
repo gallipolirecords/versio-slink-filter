@@ -17,12 +17,14 @@ jobs:
         with:
           repository: electro-smith/libDaisy
           path: libDaisy
+          submodules: recursive
 
       - name: Checkout DaisySP
         uses: actions/checkout@v4
         with:
           repository: electro-smith/DaisySP
           path: DaisySP
+          submodules: recursive
 
       - name: Install ARM GCC Toolchain
         run: |
