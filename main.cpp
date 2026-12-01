@@ -16,7 +16,7 @@ struct BiquadBPF {
 
     void SetParams(float freq, float q, float sr) {
         freq = fclamp(freq, 30.f, sr * 0.45f);
-        q = fmax(q, 0.5f);
+        q = fmaxf(q, 0.5f);
         float w0 = TWO_PI_F * freq / sr;
         float cosw0 = cosf(w0);
         float sinw0 = sinf(w0);
@@ -84,8 +84,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
     float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5);
     float depthKnob  = hw.GetKnobValue(DaisyVersio::KNOB_6);
 
-    int swWaveMode = hw.sw[0].Read();
-    int swSpread   = hw.sw[1].Read();
+    int swWaveMode = hw.sw.Read();
+    int swSpread   = hw.sw.Read();
 
     static float lastSpeedKnob = -1.0f;
     if (fabsf(speedKnob - lastSpeedKnob) > 0.03f) {
