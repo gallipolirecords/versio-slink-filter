@@ -12,15 +12,25 @@ jobs:
       - name: Checkout your code
         uses: actions/checkout@v4
 
+      - name: Checkout libDaisy
+        uses: actions/checkout@v4
+        with:
+          repository: electro-smith/libDaisy
+          path: libDaisy
+
+      - name: Checkout DaisySP
+        uses: actions/checkout@v4
+        with:
+          repository: electro-smith/DaisySP
+          path: DaisySP
+
       - name: Install ARM GCC Toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-arm-none-eabi build-essential
 
-      - name: Clone & Build libDaisy and DaisySP
+      - name: Build libDaisy and DaisySP
         run: |
-          git clone --depth 1 https://github.com
-          git clone --depth 1 https://github.com
           make -C libDaisy -j4
           make -C DaisySP -j4
 
