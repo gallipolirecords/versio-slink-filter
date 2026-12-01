@@ -121,10 +121,10 @@ void AudioCallback(AudioHandle::InputBuffer in,
         lastTapTime = now;
     }
 
-    // Ruina Versio Physical Knob Mapping
+    // Exact Original Working Knob Mapping
     float dryWet     = hw.GetKnobValue(DaisyVersio::KNOB_0); // BLEND: Dry/Wet
-    float baseKnob   = hw.GetKnobValue(DaisyVersio::KNOB_1); // CENTER: Tone/Base Freq
-    float speedKnob  = hw.GetKnobValue(DaisyVersio::KNOB_2); // DOOM: Wave Speed / Clock Div-Mult
+    float speedKnob  = hw.GetKnobValue(DaisyVersio::KNOB_1); // DOOM: Wave Speed / Clock Div-Mult
+    float baseKnob   = hw.GetKnobValue(DaisyVersio::KNOB_2); // CENTER: Tone/Base Freq
     float resKnob    = hw.GetKnobValue(DaisyVersio::KNOB_3); // DRIVE: Resonance
     float rippleKnob = hw.GetKnobValue(DaisyVersio::KNOB_4); // MULT: Ripple Density
     float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5); // PHASE: Stereo Phase
@@ -146,8 +146,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
     }
 
     float baseFreq = 55.0f * powf(2.0f, baseKnob * 3.0f);
-    // Exponential Resonance curve from Q=1.5 (warm/wide) up to Q=45 (ringing harmonics)
-    float q        = 1.5f * powf(30.0f, resKnob);
+    // Stronger Resonance range (Q = 1.5 to 40) without squashing dynamics
+    float q        = 1.5f * powf(26.0f, resKnob);
 
     float octaves = 5.5f;
     if (swSpread == Switch3::POS_UP) octaves = 4.0f;
@@ -205,8 +205,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
     }
     hw.UpdateLeds();
 
-    // Dynamic makeup gain so high Q resonance rings clearly without losing volume
-    float makeupGain = 0.85f * sqrtf(q * 0.5f);
+    // Linear resonance makeup gain (preserves full wave dynamics without squashing)
+    float makeupGain = 1.2f + resKnob * 2.2f;
 
     const float* inBufL = *(in + 0);
     const float* inBufR = *(in + 1);
@@ -224,9 +224,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
             wetR += filtersR[b].Process(inR) * smoothGainR[b];
         }
 
-        // Apply resonance-compensated gain and gentle soft-clipping
-        wetL = tanhf(wetL * makeupGain);
-        wetR = tanhf(wetR * makeupGain);
+        wetL = fclamp(wetL * makeupGain, -1.0f, 1.0f);
+        wetR = fclamp(wetR * makeupGain, -1.0f, 1.0f);
 
         outBufL[i] = inL * (1.0f - dryWet) + wetL * dryWet;
         outBufR[i] = inR * (1.0f - dryWet) + wetR * dryWet;
