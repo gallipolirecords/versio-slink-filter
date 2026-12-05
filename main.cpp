@@ -7,7 +7,7 @@ using namespace daisysp;
 
 DaisyVersio hw;
 
-constexpr int NUM_BANDS = 16;
+constexpr int NUM_BANDS = 20;
 constexpr float TWO_PI_F = 6.28318530718f;
 
 struct BiquadBPF {
@@ -90,12 +90,16 @@ int GetClockStepIndex(float knobVal) {
     }
 }
 
-void UpdateFilterBank(float baseFreq, float spreadOctaves, float q) {
+void UpdateFilterBank(float baseFreq, float spreadOctaves, float q, float stereoSpread) {
+    // Subtle opposite frequency detuning between L and R for huge stereo depth
+    float detuneL = 1.0f + (stereoSpread * 0.12f);
+    float detuneR = 1.0f / (1.0f + (stereoSpread * 0.12f));
+
     for (int i = 0; i < NUM_BANDS; i++) {
         float norm = (float)i / (float)(NUM_BANDS - 1);
         float freq = baseFreq * powf(2.0f, norm * spreadOctaves);
-        filtersL[i].SetParams(freq, q, sampleRate);
-        filtersR[i].SetParams(freq, q, sampleRate);
+        filtersL[i].SetParams(freq * detuneL, q, sampleRate);
+        filtersR[i].SetParams(freq * detuneR, q, sampleRate);
     }
 }
 
@@ -121,13 +125,13 @@ void AudioCallback(AudioHandle::InputBuffer in,
         lastTapTime = now;
     }
 
-    // Exact Original Working Knob Mapping
+    // Knob Mappings
     float dryWet     = hw.GetKnobValue(DaisyVersio::KNOB_0); // BLEND: Dry/Wet
     float speedKnob  = hw.GetKnobValue(DaisyVersio::KNOB_1); // DOOM: Wave Speed / Clock Div-Mult
     float baseKnob   = hw.GetKnobValue(DaisyVersio::KNOB_2); // CENTER: Tone/Base Freq
     float resKnob    = hw.GetKnobValue(DaisyVersio::KNOB_3); // DRIVE: Resonance
     float rippleKnob = hw.GetKnobValue(DaisyVersio::KNOB_4); // MULT: Ripple Density
-    float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5); // PHASE: Stereo Phase
+    float stereoKnob = hw.GetKnobValue(DaisyVersio::KNOB_5); // PHASE: Stereo Width & Detune
     float depthKnob  = hw.GetKnobValue(DaisyVersio::KNOB_6); // FOLD: Mod Depth
 
     int swWaveMode = (hw.sw + 0)->Read();
@@ -153,7 +157,7 @@ void AudioCallback(AudioHandle::InputBuffer in,
     if (swSpread == Switch3::POS_UP) octaves = 4.0f;
     else if (swSpread == Switch3::POS_DOWN) octaves = 7.0f;
 
-    UpdateFilterBank(baseFreq, octaves, q);
+    UpdateFilterBank(baseFreq, octaves, q, stereoKnob);
 
     float dt = (float)size / sampleRate;
     if (swWaveMode != Switch3::POS_DOWN) {
@@ -162,7 +166,8 @@ void AudioCallback(AudioHandle::InputBuffer in,
     }
 
     float rippleDensity = 1.0f + rippleKnob * 6.0f;
-    float stereoOffset  = stereoKnob * 3.14159265f;
+    // Full 360-degree phase offset between L and R waves
+    float stereoOffset  = stereoKnob * TWO_PI_F;
 
     for (int i = 0; i < NUM_BANDS; i++) {
         float pos = (float)i / (float)(NUM_BANDS - 1);
@@ -192,21 +197,23 @@ void AudioCallback(AudioHandle::InputBuffer in,
         smoothGainR[i] += 0.15f * (targetR - smoothGainR[i]);
     }
 
-    // Update 4 RGB LEDs (brief gold flash when stepping through clock ratios)
+    // Update 4 RGB LEDs (even spacing across 20 bands: 0, 5, 10, 15)
     bool flashingStep = (now < stepFlashTimer);
     for (int led = 0; led < 4; led++) {
         if (flashingStep) {
             hw.leds[led].Set(0.9f, 0.5f, 0.0f);
         } else {
-            int bandIdx = led * 4;
+            int bandIdx = led * 5;
             float brightness = smoothGainL[bandIdx];
             hw.leds[led].Set(brightness * 0.2f, brightness * 0.8f, brightness);
         }
     }
     hw.UpdateLeds();
 
-    // Linear resonance makeup gain (preserves full wave dynamics without squashing)
-    float makeupGain = 1.2f + resKnob * 2.2f;
+    // Adjusted makeup gain for 20 summed bands
+    float makeupGain = 1.0f + resKnob * 1.9f;
+    // Mid/Side width multiplier (1.0 = normal, up to 1.4 = extra wide)
+    float sideBoost  = 1.0f + stereoKnob * 0.4f;
 
     const float* inBufL = *(in + 0);
     const float* inBufR = *(in + 1);
@@ -224,8 +231,14 @@ void AudioCallback(AudioHandle::InputBuffer in,
             wetR += filtersR[b].Process(inR) * smoothGainR[b];
         }
 
-        wetL = fclamp(wetL * makeupGain, -1.0f, 1.0f);
-        wetR = fclamp(wetR * makeupGain, -1.0f, 1.0f);
+        wetL *= makeupGain;
+        wetR *= makeupGain;
+
+        // Mid/Side stereo widening
+        float mid  = 0.5f * (wetL + wetR);
+        float side = 0.5f * (wetL - wetR) * sideBoost;
+        wetL = fclamp(mid + side, -1.0f, 1.0f);
+        wetR = fclamp(mid - side, -1.0f, 1.0f);
 
         outBufL[i] = inL * (1.0f - dryWet) + wetL * dryWet;
         outBufR[i] = inR * (1.0f - dryWet) + wetR * dryWet;
